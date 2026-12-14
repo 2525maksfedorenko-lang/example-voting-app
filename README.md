@@ -25,11 +25,15 @@ docker logs vote-smoke; docker rm -f vote-smoke
 **Tested commit and tool versions.**
 
 - Baseline: `63e9150ca17af4ed05880d4245e486481f73fcb4`; branch `assessment-ci`
-- Tested commit / CI run: see the PR below; the job summary of each run records the exact SHA, runner image and Docker version
+- Tested commit: `da83254763b3c75859b6e867a69d9f3a981d4222` (workflow + README), green run: https://github.com/2525maksfedorenko-lang/example-voting-app/actions/runs/49366838777 (HTTP 200 after 2s); the README-only commit after it gets its own run on the same PR
+- Pull request: https://github.com/2525maksfedorenko-lang/example-voting-app/pull/1
+- CI tools: GitHub-hosted runner `ubuntu-24.04` (image 20261129.29.1), Docker Engine 28.0.4, Buildx v0.39.1, Compose v2.38.2
 - Local verification before pushing: Docker Engine 29.9.0 (WSL2): 3/3 clean builds passed (HTTP 200 in under1 s). Two deliberately broken images (not committed) were also run against the same wait script: a process that exits at startup failed immediately with its logs, and a server listening on the wrong port failed at the deadline with `last status: 000`
 - Actions: `actions/checkout` v7.0.1, `docker/setup-buildx-action` v4.4.1, `docker/build-push-action` v7.4.0, `actions/upload-artifact` v7.0.2
 
 No application files were changed.
+
+Done by Maks Fedorenko. Total time from starting the task to a green PR check: about 11 minutes.
 
 ---
 
