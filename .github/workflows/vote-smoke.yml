@@ -1,0 +1,117 @@
+# One pull-request check: build the vote image from this PR and prove it serves HTTP 200 on /.
+# Green = the image built from ./vote/Dockerfile (default/final stage) started and answered GET / with 200
+#         within READY_TIMEOUT seconds.
+# Red   = the build failed, the container exited, or / did not return 200 in time.
+#         Container logs are printed in "Show container logs" and attached as the artifact "vote-container-logs".
+name: Vote image smoke test
+
+on:
+  pull_request: # default types: opened, synchronize, reopened
+
+permissions:
+  contents: read # checkout only; nothing is pushed, published or deployed
+
+concurrency:
+  group: vote-smoke-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  vote-smoke:
+    name: vote image serves HTTP 200
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      IMAGE: vote-smoke:pr-${{ github.event.pull_request.number }}
+      CONTAINER: vote-smoke
+      HOST_PORT: "8080"
+      READY_TIMEOUT: "60" # seconds to wait for HTTP 200 after docker run
+
+    steps:
+      - name: Check out the PR code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Record tool versions
+        run: |
+          echo "Runner image: $ImageOS $ImageVersion"
+          docker version
+          docker buildx version
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build vote image (./vote/Dockerfile, final stage)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./vote
+          file: ./vote/Dockerfile
+          tags: ${{ env.IMAGE }}
+          load: true  # into the local Docker engine so we can run it
+          push: false # never published
+          cache-from: type=gha,scope=vote-smoke
+          cache-to: type=gha,mode=max,scope=vote-smoke
+
+      - name: Start container
+        run: docker run -d --name "$CONTAINER" -p "127.0.0.1:$HOST_PORT:80" "$IMAGE"
+
+      - name: Wait for HTTP 200 on /
+        id: smoke
+        run: |
+          url="http://127.0.0.1:$HOST_PORT/"
+          start=$SECONDS
+          code=000
+          while (( SECONDS - start < READY_TIMEOUT )); do
+            if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER")" != "true" ]; then
+              echo "::error::Container exited before serving traffic (exit code $(docker inspect -f '{{.State.ExitCode}}' "$CONTAINER")). See 'Show container logs'."
+              echo "code=exited" >> "$GITHUB_OUTPUT"
+              exit 1
+            fi
+            # 000 = no connection yet (app still starting); anything but 200 keeps waiting
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" || true)
+            if [ "$code" = "200" ]; then
+              echo "GET $url -> HTTP 200 after $((SECONDS - start))s"
+              echo "code=200" >> "$GITHUB_OUTPUT"
+              echo "seconds=$((SECONDS - start))" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "GET $url -> $code, retrying..."
+            sleep 2
+          done
+          echo "::error::GET $url did not return HTTP 200 within ${READY_TIMEOUT}s (last status: $code). See 'Show container logs'."
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          exit 1
+
+      - name: Show container logs
+        if: always()
+        run: |
+          docker ps -a --filter "name=^$CONTAINER$"
+          docker inspect -f 'Status={{.State.Status}} ExitCode={{.State.ExitCode}} Error={{.State.Error}}' "$CONTAINER" || true
+          docker logs "$CONTAINER" > vote-container.log 2>&1 || true
+          cat vote-container.log || true
+
+      - name: Upload container logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vote-container-logs
+          path: vote-container.log
+          if-no-files-found: ignore
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "### Vote image smoke test: ${{ job.status == 'success' && 'PASS' || 'FAIL' }}"
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Tested commit | \`${{ github.event.pull_request.head.sha }}\` (run checks out the PR merge ref \`${{ github.ref }}\`) |"
+            echo "| Image | \`$IMAGE\` (not pushed) |"
+            echo "| Check | GET http://127.0.0.1:$HOST_PORT/ -> **${{ steps.smoke.outputs.code || 'not reached' }}** |"
+            echo "| Time to ready | ${{ steps.smoke.outputs.seconds || '-' }} s (limit ${READY_TIMEOUT} s) |"
+            echo "| Runner / Docker | $ImageOS $ImageVersion / $(docker version -f '{{.Server.Version}}') |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove container
+        if: always()
+        run: docker rm -f "$CONTAINER" || true

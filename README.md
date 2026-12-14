@@ -1,3 +1,38 @@
+## Assessment: vote image smoke check (pull-request CI)
+
+**What it verifies.** `.github/workflows/vote-smoke.yml` runs one job, *vote image serves HTTP 200*, on every pull request (opened, synchronize, reopened). It:
+
+1. builds the default (final) stage of `./vote/Dockerfile` with `./vote` as context, from the PR's code (the PR merge ref);
+2. starts a container from that image with port 80 published to `127.0.0.1:8080`;
+3. polls `GET /` every 2 s for up to 60 s and passes **only** on HTTP 200. A connection error or any other status keeps retrying until the deadline, then fails. If the container exits first, the check fails immediately;
+4. always prints `docker inspect` status and the container logs, uploads them as the `vote-container-logs` artifact on failure, then removes the container.
+
+**Green** means the image the PR would produce starts and serves its root page. **Red** means the build failed, the process died, or `/` did not answer 200 within 60 s. The failing step names the reason; logs are in *Show container logs*. The run summary shows the tested commit, the HTTP status and the time to ready.
+
+Safety: `permissions: contents: read`, `pull_request` trigger (not `pull_request_target`), no secrets, the image is loaded locally and never pushed, no external infrastructure is touched. Third-party actions are pinned to commit SHAs. The only cache used is the GitHub Actions build cache, which needs no extra permissions.
+
+**How to rerun.** In GitHub: open the PR > *Checks* > *Vote image smoke test* > *Re-run jobs*, or push a commit to the PR branch. Locally (Docker only):
+
+```bash
+docker build -t vote-smoke ./vote
+docker run -d --name vote-smoke -p 127.0.0.1:8080:80 vote-smoke
+for i in $(seq 30); do [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:8080/)" = 200 ] && echo PASS && break; sleep 2; done
+docker logs vote-smoke; docker rm -f vote-smoke
+```
+
+**Limitation.** The check proves only that the vote web process starts and renders `/`. It does not cast a vote, so Redis connectivity and the rest of the stack (worker, db, result) are not tested: a bug in the POST path or a wrong Redis hostname would still pass. Also, `vote/requirements.txt` is unpinned, so the same commit can build with different library versions on different days.
+
+**Tested commit and tool versions.**
+
+- Baseline: `63e9150ca17af4ed05880d4245e486481f73fcb4`; branch `assessment-ci`
+- Tested commit / CI run: see the PR below; the job summary of each run records the exact SHA, runner image and Docker version
+- Local verification before pushing: Docker Engine 29.9.0 (WSL2): 3/3 clean builds passed (HTTP 200 in under1 s). Two deliberately broken images (not committed) were also run against the same wait script: a process that exits at startup failed immediately with its logs, and a server listening on the wrong port failed at the deadline with `last status: 000`
+- Actions: `actions/checkout` v7.0.1, `docker/setup-buildx-action` v4.4.1, `docker/build-push-action` v7.4.0, `actions/upload-artifact` v7.0.2
+
+No application files were changed.
+
+---
+
 # Example Voting App
 
 A simple distributed application running across multiple Docker containers.
